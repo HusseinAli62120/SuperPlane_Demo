@@ -3,24 +3,23 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
-import { Clock, Repeat, RotateCcw, Trophy, Type } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { Clock, Repeat, RotateCcw, Type } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
+  consumePendingTestStart,
+  saveLastResult,
+  type PendingTestStart,
+} from "@/lib/results-storage";
+import {
   calculateTypingMetrics,
-  formatSeconds,
   MAX_EXTRA_CHARS,
 } from "@/lib/typing";
 import {
@@ -64,6 +63,7 @@ function generateFreshWords(
 }
 
 export function TypingTest() {
+  const router = useRouter();
   const [mode, setMode] = useState<TestMode>(DEFAULT_MODE);
   const [option, setOption] = useState<TestOption>(DEFAULT_OPTION);
   const [difficulty, setDifficulty] = useState<Difficulty>(DEFAULT_DIFFICULTY);
@@ -82,6 +82,8 @@ export function TypingTest() {
   const currentWordIndexRef = useRef(currentWordIndex);
   const statusRef = useRef(status);
   const startTimeRef = useRef<number | null>(null);
+  const pendingActionRef = useRef<PendingTestStart | null>(null);
+  const wasFinishedOnHideRef = useRef(false);
   const typingSurfaceRef = useRef<HTMLDivElement>(null);
   const wordsViewportRef = useRef<HTMLDivElement>(null);
   const wordsInnerRef = useRef<HTMLDivElement>(null);
@@ -166,24 +168,48 @@ export function TypingTest() {
     [resetRunState],
   );
 
-  const finishRun = useCallback(() => {
-    if (statusRef.current === "finished") {
-      return;
-    }
+  const finishRun = useCallback(
+    (finalElapsedOverride?: number) => {
+      if (statusRef.current === "finished") {
+        return;
+      }
 
-    const now = performance.now();
-    const rawElapsed =
-      startTimeRef.current !== null ? now - startTimeRef.current : 0;
-    const finalElapsed =
-      modeRef.current === "time"
-        ? Math.min(rawElapsed, optionRef.current * 1000)
-        : rawElapsed;
+      const now = performance.now();
+      const rawElapsed =
+        startTimeRef.current !== null ? now - startTimeRef.current : 0;
+      const finalElapsed =
+        finalElapsedOverride !== undefined
+          ? finalElapsedOverride
+          : modeRef.current === "time"
+            ? Math.min(rawElapsed, optionRef.current * 1000)
+            : rawElapsed;
 
-    startTimeRef.current = null;
-    statusRef.current = "finished";
-    setElapsedMs(finalElapsed);
-    setStatus("finished");
-  }, []);
+      startTimeRef.current = null;
+      statusRef.current = "finished";
+      setElapsedMs(finalElapsed);
+      setStatus("finished");
+
+      const finalMetrics = calculateTypingMetrics({
+        words: wordsRef.current,
+        typedWords: typedWordsRef.current,
+        currentWordIndex: currentWordIndexRef.current,
+        elapsedMs: finalElapsed,
+        isFinished: true,
+      });
+
+      saveLastResult({
+        mode: modeRef.current,
+        option: optionRef.current,
+        difficulty: difficultyRef.current,
+        elapsedMs: finalElapsed,
+        metrics: finalMetrics,
+        words: [...wordsRef.current],
+      });
+
+      router.push("/results");
+    },
+    [router],
+  );
 
   const processTypingKey = useCallback(
     (key: string) => {
@@ -284,10 +310,69 @@ export function TypingTest() {
     [finishRun],
   );
 
-  // Focus the typing surface on initial mount for immediate typing.
+  // Reset stale finished visuals before Next.js Activity hides /modes so
+  // returning via Repeat, New test, or browser Back never flashes typed chars.
+  useLayoutEffect(() => {
+    return () => {
+      if (statusRef.current === "finished") {
+        wasFinishedOnHideRef.current = true;
+        startTimeRef.current = null;
+        typedWordsRef.current = [""];
+        currentWordIndexRef.current = 0;
+        statusRef.current = "idle";
+        setTypedWords([""]);
+        setCurrentWordIndex(0);
+        setElapsedMs(0);
+        setStatus("idle");
+        resetScroll();
+      }
+    };
+  }, [resetScroll]);
+
+  // Apply any pending repeat/new-test request from /results (and reset stale
+  // finished state) on mount and whenever Next.js Activity re-shows /modes.
   useEffect(() => {
+    const incoming = consumePendingTestStart();
+    if (incoming) {
+      pendingActionRef.current = incoming;
+    }
+
+    const pending = pendingActionRef.current;
+    if (pending) {
+      wasFinishedOnHideRef.current = false;
+      const nextWords =
+        pending.type === "repeat"
+          ? [...pending.words]
+          : generateFreshWords(
+              pending.difficulty,
+              getInitialWordCount(pending.mode, pending.option),
+              pending.previousFirstWord,
+            );
+
+      modeRef.current = pending.mode;
+      optionRef.current = pending.option;
+      difficultyRef.current = pending.difficulty;
+
+      const frameId = requestAnimationFrame(() => {
+        pendingActionRef.current = null;
+        setMode(pending.mode);
+        setOption(pending.option);
+        setDifficulty(pending.difficulty);
+        resetRunState(nextWords, true);
+      });
+      return () => cancelAnimationFrame(frameId);
+    }
+
+    if (statusRef.current === "finished" || wasFinishedOnHideRef.current) {
+      wasFinishedOnHideRef.current = false;
+      const frameId = requestAnimationFrame(() => {
+        handleReset();
+      });
+      return () => cancelAnimationFrame(frameId);
+    }
+
     focusTypingSurface();
-  }, [focusTypingSurface]);
+  }, [focusTypingSurface, handleReset, resetRunState]);
 
   // Countdown / elapsed timer loop.
   useEffect(() => {
@@ -303,11 +388,8 @@ export function TypingTest() {
 
       const nextElapsed = performance.now() - startTimeRef.current;
       if (mode === "time" && nextElapsed >= limitMs) {
-        startTimeRef.current = null;
-        statusRef.current = "finished";
-        setElapsedMs(limitMs);
-        setStatus("finished");
         clearInterval(interval);
+        finishRun(limitMs);
         return;
       }
 
@@ -315,7 +397,7 @@ export function TypingTest() {
     }, 100);
 
     return () => clearInterval(interval);
-  }, [status, mode, option]);
+  }, [status, mode, option, finishRun]);
 
   // Page-level Ctrl/Cmd+C (reset) and Ctrl/Cmd+V (repeat) shortcuts,
   // plus convenience capture when typing directly with no control focused.
@@ -436,7 +518,6 @@ export function TypingTest() {
   const currentDifficultyMeta = DIFFICULTIES.find(
     (item) => item.value === difficulty,
   );
-  const typedTextPreview = `${mode === "time" ? `Time · ${option}s` : `Words · ${option}`} · ${currentDifficultyMeta?.label ?? difficulty}`;
 
   return (
     <div className="mx-auto flex w-full max-w-5xl flex-col gap-6">
@@ -614,269 +695,146 @@ export function TypingTest() {
         </div>
       </div>
 
-      {/* Main typing arena OR finished results summary */}
-      {status !== "finished" ? (
-        <div className="flex flex-col gap-3">
+      {/* Main typing arena */}
+      <div className="flex flex-col gap-3">
+        <div
+          ref={typingSurfaceRef}
+          role="textbox"
+          tabIndex={0}
+          aria-label="Typing test area. Click and start typing to begin."
+          aria-multiline="true"
+          data-testid="typing-surface"
+          onKeyDown={handleSurfaceKeyDown}
+          onFocus={() => setIsFocused(true)}
+          onBlur={() => setIsFocused(false)}
+          onClick={() => typingSurfaceRef.current?.focus({ preventScroll: true })}
+          className={cn(
+            "relative cursor-text rounded-2xl border bg-card p-6 shadow-lg shadow-primary/5 outline-none transition-[border-color,box-shadow] sm:p-8",
+            isFocused
+              ? "border-primary/60 ring-3 ring-primary/15"
+              : "border-border/80 hover:border-border",
+          )}
+        >
           <div
-            ref={typingSurfaceRef}
-            role="textbox"
-            tabIndex={0}
-            aria-label="Typing test area. Click and start typing to begin."
-            aria-multiline="true"
-            data-testid="typing-surface"
-            onKeyDown={handleSurfaceKeyDown}
-            onFocus={() => setIsFocused(true)}
-            onBlur={() => setIsFocused(false)}
-            onClick={() => typingSurfaceRef.current?.focus({ preventScroll: true })}
-            className={cn(
-              "relative cursor-text rounded-2xl border bg-card p-6 shadow-lg shadow-primary/5 outline-none transition-[border-color,box-shadow] sm:p-8",
-              isFocused
-                ? "border-primary/60 ring-3 ring-primary/15"
-                : "border-border/80 hover:border-border",
-            )}
+            ref={wordsViewportRef}
+            className="relative h-[9.5rem] overflow-hidden select-none sm:h-[10.5rem]"
           >
             <div
-              ref={wordsViewportRef}
-              className="relative h-[9.5rem] overflow-hidden select-none sm:h-[10.5rem]"
+              ref={wordsInnerRef}
+              data-testid="words-container"
+              className="flex flex-wrap gap-x-3 gap-y-2 font-mono text-2xl leading-relaxed tracking-wide sm:text-[1.75rem]"
             >
-              <div
-                ref={wordsInnerRef}
-                data-testid="words-container"
-                className="flex flex-wrap gap-x-3 gap-y-2 font-mono text-2xl leading-relaxed tracking-wide sm:text-[1.75rem]"
-              >
-                {words.map((word, wordIdx) => {
-                  const typed = typedWords[wordIdx] ?? "";
-                  const isActive = wordIdx === currentWordIndex;
-                  const isPast = wordIdx < currentWordIndex;
-                  const extra =
-                    typed.length > word.length ? typed.slice(word.length) : "";
-                  const hasPastError = isPast && typed !== word;
+              {words.map((word, wordIdx) => {
+                const typed = typedWords[wordIdx] ?? "";
+                const isActive = wordIdx === currentWordIndex;
+                const isPast = wordIdx < currentWordIndex;
+                const extra =
+                  typed.length > word.length ? typed.slice(word.length) : "";
+                const hasPastError = isPast && typed !== word;
 
-                  return (
-                    <span
-                      key={`${wordIdx}-${word}`}
-                      ref={isActive ? activeWordRef : undefined}
-                      data-testid={isActive ? "active-word" : undefined}
-                      data-word-index={wordIdx}
-                      className={cn(
-                        "relative inline-flex rounded-sm",
-                        hasPastError &&
-                          "underline decoration-destructive/70 decoration-2 underline-offset-4",
-                      )}
-                    >
-                      {word.split("").map((char, charIdx) => {
-                        const typedChar = typed[charIdx];
-                        const isCaretHere =
-                          isActive && charIdx === typed.length;
+                return (
+                  <span
+                    key={`${wordIdx}-${word}`}
+                    ref={isActive ? activeWordRef : undefined}
+                    data-testid={isActive ? "active-word" : undefined}
+                    data-word-index={wordIdx}
+                    className={cn(
+                      "relative inline-flex rounded-sm",
+                      hasPastError &&
+                        "underline decoration-destructive/70 decoration-2 underline-offset-4",
+                    )}
+                  >
+                    {word.split("").map((char, charIdx) => {
+                      const typedChar = typed[charIdx];
+                      const isCaretHere =
+                        isActive && charIdx === typed.length;
 
-                        let charClass = "text-muted-foreground/65";
-                        if (typedChar !== undefined) {
-                          charClass =
-                            typedChar === char
-                              ? "text-foreground"
-                              : "rounded-[2px] bg-destructive/15 text-destructive";
-                        }
+                      let charClass = "text-muted-foreground/65";
+                      if (typedChar !== undefined) {
+                        charClass =
+                          typedChar === char
+                            ? "text-foreground"
+                            : "rounded-[2px] bg-destructive/15 text-destructive";
+                      }
 
-                        return (
-                          <span
-                            key={charIdx}
-                            data-state={
-                              typedChar === undefined
-                                ? "untyped"
-                                : typedChar === char
-                                  ? "correct"
-                                  : "incorrect"
-                            }
-                            className={cn("relative", charClass)}
-                          >
-                            {isCaretHere && (
-                              <span
-                                aria-hidden="true"
-                                className={cn(
-                                  "pointer-events-none absolute -left-[1px] top-[0.12em] h-[1.1em] w-[2px] rounded-full bg-primary",
-                                  status === "idle" && "animate-pulse",
-                                )}
-                              />
-                            )}
-                            {char}
-                          </span>
-                        );
-                      })}
-
-                      {extra.split("").map((extraChar, extraIdx) => (
+                      return (
                         <span
-                          key={`extra-${extraIdx}`}
-                          data-state="incorrect"
-                          className="rounded-[2px] bg-destructive/15 text-destructive/90"
+                          key={charIdx}
+                          data-state={
+                            typedChar === undefined
+                              ? "untyped"
+                              : typedChar === char
+                                ? "correct"
+                                : "incorrect"
+                          }
+                          className={cn("relative", charClass)}
                         >
-                          {extraChar}
-                        </span>
-                      ))}
-
-                      {isActive && typed.length >= word.length && (
-                        <span
-                          aria-hidden="true"
-                          className={cn(
-                            "pointer-events-none absolute -right-[2px] top-[0.12em] h-[1.1em] w-[2px] rounded-full bg-primary",
-                            status === "idle" && "animate-pulse",
+                          {isCaretHere && (
+                            <span
+                              aria-hidden="true"
+                              className={cn(
+                                "pointer-events-none absolute -left-[1px] top-[0.12em] h-[1.1em] w-[2px] rounded-full bg-primary",
+                                status === "idle" && "animate-pulse",
+                              )}
+                            />
                           )}
-                        />
-                      )}
-                    </span>
-                  );
-                })}
-              </div>
-            </div>
+                          {char}
+                        </span>
+                      );
+                    })}
 
-            {!isFocused && (
-              <div className="pointer-events-none mt-4 flex items-center justify-center">
-                <span className="rounded-full border border-border bg-background/95 px-3 py-1 text-xs font-medium text-muted-foreground shadow-sm">
-                  Click here or start typing to focus
-                </span>
-              </div>
-            )}
+                    {extra.split("").map((extraChar, extraIdx) => (
+                      <span
+                        key={`extra-${extraIdx}`}
+                        data-state="incorrect"
+                        className="rounded-[2px] bg-destructive/15 text-destructive/90"
+                      >
+                        {extraChar}
+                      </span>
+                    ))}
+
+                    {isActive && typed.length >= word.length && (
+                      <span
+                        aria-hidden="true"
+                        className={cn(
+                          "pointer-events-none absolute -right-[2px] top-[0.12em] h-[1.1em] w-[2px] rounded-full bg-primary",
+                          status === "idle" && "animate-pulse",
+                        )}
+                      />
+                    )}
+                  </span>
+                );
+              })}
+            </div>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-muted-foreground">
-            <span>{currentDifficultyMeta?.hint}</span>
-            <div className="flex flex-wrap items-center gap-3">
-              <span className="inline-flex items-center gap-1.5">
-                <kbd className="rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-[11px] font-medium text-foreground">
-                  Ctrl+C
-                </kbd>
-                <span>New words</span>
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <kbd className="rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-[11px] font-medium text-foreground">
-                  Ctrl+V
-                </kbd>
-                <span>Repeat words</span>
+          {!isFocused && (
+            <div className="pointer-events-none mt-4 flex items-center justify-center">
+              <span className="rounded-full border border-border bg-background/95 px-3 py-1 text-xs font-medium text-muted-foreground shadow-sm">
+                Click here or start typing to focus
               </span>
             </div>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-muted-foreground">
+          <span>{currentDifficultyMeta?.hint}</span>
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="inline-flex items-center gap-1.5">
+              <kbd className="rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-[11px] font-medium text-foreground">
+                Ctrl+C
+              </kbd>
+              <span>New words</span>
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <kbd className="rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-[11px] font-medium text-foreground">
+                Ctrl+V
+              </kbd>
+              <span>Repeat words</span>
+            </span>
           </div>
         </div>
-      ) : (
-        <Card
-          data-testid="results-summary"
-          className="border-border/80 bg-card shadow-xl shadow-primary/10"
-        >
-          <CardHeader className="gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex items-center gap-3">
-              <span className="flex size-11 items-center justify-center rounded-xl bg-primary/10 text-primary">
-                <Trophy className="size-5" aria-hidden="true" />
-              </span>
-              <div>
-                <CardTitle className="text-xl font-bold tracking-tight">
-                  Run complete
-                </CardTitle>
-                <CardDescription>{typedTextPreview}</CardDescription>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                onClick={handleRepeat}
-                className="h-9 gap-2 px-3.5"
-              >
-                <Repeat className="size-4" aria-hidden="true" />
-                Repeat
-                <kbd className="ml-0.5 rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
-                  Ctrl+V
-                </kbd>
-              </Button>
-              <Button
-                type="button"
-                onClick={handleReset}
-                className="h-9 gap-2 px-3.5"
-              >
-                <RotateCcw className="size-4" aria-hidden="true" />
-                New words
-                <kbd className="ml-0.5 rounded border border-primary-foreground/25 bg-primary-foreground/15 px-1.5 py-0.5 font-mono text-[10px] text-primary-foreground">
-                  Ctrl+C
-                </kbd>
-              </Button>
-            </div>
-          </CardHeader>
-
-          <CardContent className="flex flex-col gap-5">
-            <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-              <div className="rounded-xl border border-border/70 bg-muted/40 p-4">
-                <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                  WPM
-                </p>
-                <p
-                  data-testid="result-wpm"
-                  className="mt-1 font-mono text-3xl font-bold tabular-nums text-primary"
-                >
-                  {metrics.wpm}
-                </p>
-              </div>
-              <div className="rounded-xl border border-border/70 bg-muted/40 p-4">
-                <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                  Accuracy
-                </p>
-                <p
-                  data-testid="result-accuracy"
-                  className="mt-1 font-mono text-3xl font-bold tabular-nums text-foreground"
-                >
-                  {metrics.accuracy}%
-                </p>
-              </div>
-              <div className="rounded-xl border border-border/70 bg-muted/40 p-4">
-                <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                  Time
-                </p>
-                <p className="mt-1 font-mono text-3xl font-bold tabular-nums text-foreground">
-                  {formatSeconds(elapsedMs)}
-                </p>
-              </div>
-              <div className="rounded-xl border border-border/70 bg-muted/40 p-4">
-                <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                  Words
-                </p>
-                <p className="mt-1 font-mono text-3xl font-bold tabular-nums text-foreground">
-                  {metrics.completedWords}
-                </p>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-x-6 gap-y-2 border-t border-border/70 pt-4 text-sm text-muted-foreground">
-              <span>
-                Raw WPM:{" "}
-                <strong className="font-mono text-foreground">
-                  {metrics.rawWpm}
-                </strong>
-              </span>
-              <span>
-                Correct:{" "}
-                <strong className="font-mono text-foreground">
-                  {metrics.correctChars}
-                </strong>
-              </span>
-              <span>
-                Incorrect:{" "}
-                <strong className="font-mono text-destructive">
-                  {metrics.incorrectChars}
-                </strong>
-              </span>
-              <span>
-                Extra:{" "}
-                <strong className="font-mono text-destructive">
-                  {metrics.extraChars}
-                </strong>
-              </span>
-              <span>
-                Missed:{" "}
-                <strong className="font-mono text-foreground">
-                  {metrics.missedChars}
-                </strong>
-              </span>
-            </div>
-          </CardContent>
-        </Card>
-      )}
+      </div>
     </div>
   );
 }
