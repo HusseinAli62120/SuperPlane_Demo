@@ -1,57 +1,26 @@
-import { Rocket, ArrowUpRight, BookOpen } from "lucide-react";
+import { Film, Play } from "lucide-react";
 import styles from "./page.module.css";
 
 export default function Home() {
   return (
-    <div className={styles.page}>
-      <main className={styles.main}>
-        <Rocket size={32} aria-hidden="true" focusable="false" />
-        <div className={styles.intro}>
-          <h1>
-            To get started, edit the{" "}
-            <code className={styles.code}>page.tsx</code> file.
-          </h1>
-          <p>
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              Learning
-            </a>{" "}
-            center.
-          </p>
-        </div>
-        <div className={styles.ctas}>
-          <a
-            className={styles.primary}
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <ArrowUpRight size={16} aria-hidden="true" focusable="false" />
-            Deploy Now
-          </a>
-          <a
-            className={styles.secondary}
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <BookOpen size={16} aria-hidden="true" focusable="false" />
-            Documentation
-          </a>
-        </div>
-      </main>
-    </div>
+    <main className={styles.page}>
+      <section className={styles.hero} aria-labelledby="hero-title">
+        <span className={styles.eyebrow}>
+          <Film size={16} aria-hidden="true" focusable="false" />
+          Now Showing
+        </span>
+        <h1 id="hero-title" className={styles.title}>
+          Nightfall Cinema
+        </h1>
+        <p className={styles.tagline}>
+          Discover unforgettable films, from midnight thrillers to timeless
+          classics, all in one place.
+        </p>
+        <a className={styles.cta} href="#watch">
+          <Play size={18} aria-hidden="true" focusable="false" />
+          Watch the Trailer
+        </a>
+      </section>
+    </main>
   );
 }
