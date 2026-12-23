@@ -95,7 +95,7 @@ export default function Home() {
         >
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute inset-0 -z-10 bg-[radial-gradient(circle_at_top_left,var(--color-rose-100),transparent_45%),radial-gradient(circle_at_bottom_right,var(--color-rose-50),transparent_40%)] dark:bg-[radial-gradient(circle_at_top_left,oklch(0.3_0.09_14/0.6),transparent_45%),radial-gradient(circle_at_bottom_right,oklch(0.25_0.07_14/0.5),transparent_40%)]"
+            className="pointer-events-none absolute inset-0 -z-10 bg-[radial-gradient(circle_at_top_left,var(--color-green-100),transparent_45%),radial-gradient(circle_at_bottom_right,var(--color-green-50),transparent_40%)] dark:bg-[radial-gradient(circle_at_top_left,oklch(0.3_0.09_149/0.6),transparent_45%),radial-gradient(circle_at_bottom_right,oklch(0.25_0.07_149/0.5),transparent_40%)]"
           />
 
           <div className="mx-auto grid w-full max-w-6xl items-center gap-14 lg:grid-cols-[1.05fr_0.95fr]">
