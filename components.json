@@ -6,7 +6,7 @@
   "tailwind": {
     "config": "",
     "css": "src/app/globals.css",
-    "baseColor": "rose",
+    "baseColor": "green",
     "cssVariables": true,
     "prefix": ""
   },
