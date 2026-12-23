@@ -2,8 +2,9 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "SuperPlane Demo",
-  description: "A demo project built with Next.js.",
+  title: "TypeRush — Typing Speed Trainer",
+  description:
+    "Test your typing speed, improve accuracy, and practice with timed tests, word counts, quotes, and focused keyboard drills.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
